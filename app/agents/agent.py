@@ -8,6 +8,7 @@ from openai import AsyncAzureOpenAI
 
 from app.prompts.instructions import NEWS_AGENT_INSTRUCTIONS
 from app.config import settings
+from app.memory.interests import create_interest_memory
 from app.tools.web_search import get_web_search_tool
 
 def _http_client() -> httpx.AsyncClient | None:
@@ -19,7 +20,7 @@ def _http_client() -> httpx.AsyncClient | None:
     return None
 
 
-def create_news_agent() -> Agent:
+async def create_news_agent():
     azure_client = AsyncAzureOpenAI(
         api_key=settings.AZURE_OPENAI_API_KEY,
         azure_endpoint=settings.AZURE_OPENAI_ENDPOINT,
@@ -29,10 +30,13 @@ def create_news_agent() -> Agent:
     client = OpenAIChatClient(
         model=settings.AZURE_OPENAI_DEPLOYMENT_NAME, async_client=azure_client
     )
-    return Agent(
+    interest_memory, interests = await create_interest_memory(azure_client)
+    agent = Agent(
         client,
         instructions=NEWS_AGENT_INSTRUCTIONS,
         name="TechNewsAgent",
         tools=[get_web_search_tool()],
+        context_providers=[interest_memory],
         default_options={"prompt_cache_key": "tech-news-agent"},
     )
+    return agent, interests
