@@ -1,12 +1,13 @@
 """Multi-turn chat loop. Start Postgres first (docker compose up -d), then run:  python -m app.main"""
 import asyncio
 import os
+import uuid
 
 from agent_framework.observability import configure_otel_providers
 
-from app.agents.agent import create_news_agent
 from app.db import create_pool
 from app.memory.conversations import latest_conversation_id, list_conversations
+from app.workflows.news_workflow import TurnInput, TurnSummary, build_news_workflow
 
 
 async def main():
@@ -21,9 +22,10 @@ async def main():
 
 
 async def chat(pool):
-    agent, interests = await create_news_agent(pool)
-    last_id = await latest_conversation_id(pool)
-    session = agent.create_session(session_id=last_id) if last_id else agent.create_session()
+    workflow, interests = build_news_workflow(pool)
+    conversation_id = await latest_conversation_id(pool)
+    resumed = conversation_id is not None
+    conversation_id = conversation_id or str(uuid.uuid4())
 
     saved = await interests.list()
     print(
@@ -31,7 +33,7 @@ async def chat(pool):
         "'interests' to see what I remember, 'quit' to exit."
     )
     print(f"(remembered interests: {', '.join(i.topic for i in saved) or 'none yet'})")
-    print(f"({'continuing' if last_id else 'starting'} conversation {session.session_id})\n")
+    print(f"({'continuing' if resumed else 'starting'} conversation {conversation_id})\n")
     while True:
         user_input = (await asyncio.to_thread(input, "You: ")).strip()
         if not user_input:
@@ -40,12 +42,12 @@ async def chat(pool):
         if command in ("quit", "exit"):
             break
         if command == "new":
-            session = agent.create_session()
-            print(f"(started conversation {session.session_id}; interests are kept)\n")
+            conversation_id = str(uuid.uuid4())
+            print(f"(started conversation {conversation_id}; interests are kept)\n")
             continue
         if command == "history":
             for cid, title, updated, count in await list_conversations(pool):
-                marker = "*" if cid == session.session_id else " "
+                marker = "*" if cid == conversation_id else " "
                 print(f" {marker} {updated:%Y-%m-%d %H:%M}  {count:3} msgs  {title or '(untitled)'}  [{cid}]")
             print()
             continue
@@ -56,18 +58,20 @@ async def chat(pool):
             continue
 
         print("Agent: ", end="", flush=True)
-        reply = ""
-        stream = agent.run(user_input, session=session, stream=True)
-        async for update in stream:
-            if update.text and update.text != reply:
-                reply += update.text
-                print(update.text, end="", flush=True)
-        usage = (await stream.get_final_response()).usage_details or {}
-        print(
-            f"\n[tokens in={usage.get('input_token_count')} "
-            f"cached={usage.get('openai.cached_input_tokens')} "
-            f"out={usage.get('output_token_count')}]\n"
-        )
+        async for event in workflow.run(TurnInput(conversation_id, user_input), stream=True):
+            if event.type != "output":
+                continue
+            if isinstance(event.data, str):
+                print(event.data, end="", flush=True)
+            elif isinstance(event.data, TurnSummary):
+                s = event.data
+                print(
+                    f"\n[route: interests={'yes' if s.needs_interests else 'no'} "
+                    f"history={'yes' if s.needs_history else 'no'} ({s.history_messages} msgs) "
+                    f"- {s.reason}]"
+                    f"\n[tokens router={s.router_tokens} | agent in={s.input_tokens} "
+                    f"cached={s.cached_tokens} out={s.output_tokens}]\n"
+                )
 
 
 def run():

@@ -1,51 +1,56 @@
 """Conversation history stored in Postgres (tables: conversations, messages).
 
-The agent framework calls get_messages() before each turn and save_messages() after it,
-so every user message and agent reply lands in the messages table.
+Every turn is always saved. Loading it back is up to the workflow: history is only
+sent to the LLM when the router decides the message needs it.
 """
 from collections.abc import Sequence
-from typing import Any
 
-from agent_framework import HistoryProvider, Message
+from agent_framework import Message
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 
-class PostgresHistoryProvider(HistoryProvider):
-    def __init__(self, pool: AsyncConnectionPool, source_id: str = "postgres_history"):
-        super().__init__(source_id)
-        self.pool = pool
+async def save_turn(pool: AsyncConnectionPool, conversation_id: str, messages: Sequence[Message]) -> None:
+    """Append this turn's messages (user input, tool calls, reply) to the conversation."""
+    if not messages:
+        return
+    first_user_text = next((m.text for m in messages if m.role == "user" and m.text), None)
+    async with pool.connection() as conn, conn.transaction():
+        await conn.execute(
+            """
+            INSERT INTO conversations (id, title) VALUES (%s, %s)
+            ON CONFLICT (id) DO UPDATE SET updated_at = now()
+            """,
+            (conversation_id, (first_user_text or "")[:100] or None),
+        )
+        async with conn.cursor() as cur:
+            await cur.executemany(
+                "INSERT INTO messages (conversation_id, role, text, payload) VALUES (%s, %s, %s, %s)",
+                [(conversation_id, str(m.role), m.text or None, Jsonb(m.to_dict())) for m in messages],
+            )
 
-    async def get_messages(self, session_id: str | None, *, state=None, **kwargs: Any) -> list[Message]:
-        if not session_id:
-            return []
-        async with self.pool.connection() as conn:
-            rows = await (
-                await conn.execute(
-                    "SELECT payload FROM messages WHERE conversation_id = %s ORDER BY id", (session_id,)
-                )
-            ).fetchall()
-        return [Message.from_dict(row[0]) for row in rows]
 
-    async def save_messages(
-        self, session_id: str | None, messages: Sequence[Message], *, state=None, **kwargs: Any
-    ) -> None:
-        if not session_id or not messages:
-            return
-        first_user_text = next((m.text for m in messages if m.role == "user" and m.text), None)
-        async with self.pool.connection() as conn, conn.transaction():
+async def recent_messages(pool: AsyncConnectionPool, conversation_id: str, limit: int = 10) -> list[Message]:
+    """The last `limit` user/assistant text messages, oldest first.
+
+    Tool calls and tool results are skipped: they are bulky and the model doesn't need them
+    to understand a follow-up like "summarize that".
+    """
+    async with pool.connection() as conn:
+        rows = await (
             await conn.execute(
                 """
-                INSERT INTO conversations (id, title) VALUES (%s, %s)
-                ON CONFLICT (id) DO UPDATE SET updated_at = now()
+                SELECT role, text FROM (
+                    SELECT id, role, text FROM messages
+                    WHERE conversation_id = %s AND role IN ('user', 'assistant') AND text IS NOT NULL
+                    ORDER BY id DESC LIMIT %s
+                ) recent ORDER BY id
                 """,
-                (session_id, (first_user_text or "")[:100] or None),
+                (conversation_id, limit),
             )
-            async with conn.cursor() as cur:
-                await cur.executemany(
-                    "INSERT INTO messages (conversation_id, role, text, payload) VALUES (%s, %s, %s, %s)",
-                    [(session_id, str(m.role), m.text or None, Jsonb(m.to_dict())) for m in messages],
-                )
+        ).fetchall()
+    return [Message(role, [text]) for role, text in rows]
+
 
 async def latest_conversation_id(pool: AsyncConnectionPool) -> str | None:
     async with pool.connection() as conn:
@@ -53,6 +58,7 @@ async def latest_conversation_id(pool: AsyncConnectionPool) -> str | None:
             await conn.execute("SELECT id FROM conversations ORDER BY updated_at DESC LIMIT 1")
         ).fetchone()
     return row[0] if row else None
+
 
 async def list_conversations(pool: AsyncConnectionPool, limit: int = 10) -> list[tuple]:
     async with pool.connection() as conn:

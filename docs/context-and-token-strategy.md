@@ -1,0 +1,50 @@
+# Context & token strategy for the Tech News Agent
+
+## The problem
+The agent used to send the **whole session + all interests** to the LLM on every turn,
+so input tokens grew with every message, even when the question didn't need any of it.
+
+## The solution: a router workflow
+Built with Agent Framework's `WorkflowBuilder` in `app/workflows/news_workflow.py`.
+
+```
+TurnInput ─▶ [router] ─RouteDecision─▶ [context_loader] ─NewsRequest─▶ [news_agent] ─▶ output
+             small LLM call:           loads from Postgres ONLY       answers + web search,
+             needs_interests?          what the router asked for      streams text, saves turn
+             needs_history?
+```
+
+| Executor | What it does |
+|---|---|
+| `RouterExecutor` | One small LLM call on **only the new message**, structured output `{needs_interests, needs_history, reason}`. If parsing fails, it falls back to sending both. |
+| `ContextLoaderExecutor` | Loads the interests and/or the last 10 user/assistant messages (tool calls skipped) from Postgres. |
+| `NewsAgentExecutor` | Runs the news agent on *context + message*, streams the reply as `str` outputs, saves the turn, then emits a `TurnSummary` (route + tokens). |
+
+Postgres always **stores** every turn. Only **loading** is conditional.
+The save/delete interest tools are always available, so new interests are always recorded.
+
+## How messages route (tested with the real model)
+
+| Message | interests | history |
+|---|---|---|
+| "latest Nvidia news" | no | no |
+| "summarize that" / "why is that important?" / "and the second one?" | no | yes |
+| "what's new for me today?" | yes | no |
+| "what do you know about me?" | yes | no |
+| "I'm also into robotics" / "I no longer care about cricket" | no | no |
+
+Tune the routing in `ROUTER_INSTRUCTIONS` (`app/prompts/instructions.py`).
+The `[route: ...]` line printed after each reply shows what was decided.
+
+## Cost
+- Router: ~400 tokens per turn (its instructions + your message).
+- Agent: only what's needed. A follow-up costs ~800 input tokens with the last few messages
+  instead of the whole session; a standalone question carries no history at all.
+- Web search turns stay large (~5–7k), because the search results themselves are counted as input.
+
+## Possible next steps
+- **Compaction** (`SlidingWindowStrategy`, `ToolResultCompactionStrategy`, ...) is not needed yet,
+  since history is capped at 10 text messages. Revisit it if follow-ups need longer context.
+- **Old conversations**: a `search_past_conversations` tool (SQL `ILIKE` on `messages`) for
+  "what did we talk about last week?".
+- **Freshness**: put today's date in the news agent prompt so "today's news" means today.

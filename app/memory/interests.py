@@ -1,12 +1,13 @@
 """Long-term memory of the user's interests, stored in Postgres (table: user_interests).
 
-Every saved interest is added to the agent's instructions on each turn, so the agent
-always knows them. It gets two tools to change them: save_interest and delete_interest.
+The interest *tools* (save / delete) are always available to the news agent.
+The *list* of saved interests is only sent to the LLM when the workflow's router
+decides the message needs it (see app/workflows/news_workflow.py).
 """
 from dataclasses import dataclass
 from typing import Annotated
 
-from agent_framework import ContextProvider, tool
+from agent_framework import tool
 from psycopg_pool import AsyncConnectionPool
 from pydantic import Field
 
@@ -16,18 +17,6 @@ class UserInterest:
     id: str
     topic: str
     note: str = ""
-
-
-MEMORY_INSTRUCTIONS = """
-You have a long-term memory of the user's interests (listed below, if any).
-- Whenever the user asks about themselves or their preferences, answer from these interests.
-- When the user states an interest, preference or dislike (e.g. 'I care about AI and Apple'),
-  call save_interest once per topic: id = short lowercase slug of the topic (e.g. 'apple'),
-  topic = the topic, note = a short detail.
-- When the user asks for news without naming a topic (e.g. "what's new?"), tailor the web
-  search to their interests.
-- If the user says they no longer care about a topic, call delete_interest for it.
-""".strip()
 
 
 class InterestStore:
@@ -58,46 +47,29 @@ class InterestStore:
         return [UserInterest(*row) for row in rows]
 
 
-class InterestMemoryProvider(ContextProvider):
-    """Adds the remembered interests and the interest tools to every agent run."""
-
-    def __init__(self, store: InterestStore, source_id: str = "user_interests"):
-        super().__init__(source_id)
-        self.store = store
-        self.tools = self._make_tools()
-
-    def _make_tools(self):
-        store = self.store
-
-        @tool(approval_mode="never_require")
-        async def save_interest(
-            id: Annotated[str, Field(description="Short lowercase slug of the topic, e.g. 'apple'.")],
-            topic: Annotated[str, Field(description="The topic the user cares about.")],
-            note: Annotated[str, Field(description="A short detail about the interest.")] = "",
-        ) -> str:
-            """Save (or update) one of the user's interests in long-term memory."""
-            await store.save(id, topic, note)
-            return f"Saved interest '{id}'."
-
-        @tool(approval_mode="never_require")
-        async def delete_interest(
-            id: Annotated[str, Field(description="The id (slug) of the interest to forget.")],
-        ) -> str:
-            """Forget one of the user's interests."""
-            return f"Deleted '{id}'." if await store.delete(id) else f"No interest with id '{id}'."
-
-        return [save_interest, delete_interest]
-
-    async def before_run(self, *, agent, session, context, state) -> None:
-        context.extend_tools(self.source_id, self.tools)
-        instructions = MEMORY_INSTRUCTIONS
-        saved = await self.store.list()
-        if saved:
-            lines = "\n".join(f"- {r.id}: {r.topic}" + (f" ({r.note})" if r.note else "") for r in saved)
-            instructions += f"\n\nWhat you already remember about the user:\n{lines}"
-        context.extend_instructions(self.source_id, instructions)
+def format_interests(interests: list[UserInterest]) -> str:
+    if not interests:
+        return "You don't know any of the user's interests yet."
+    lines = "\n".join(f"- {i.id}: {i.topic}" + (f" ({i.note})" if i.note else "") for i in interests)
+    return f"What you remember about the user's interests:\n{lines}"
 
 
-def create_interest_memory(pool: AsyncConnectionPool) -> tuple[InterestMemoryProvider, InterestStore]:
-    store = InterestStore(pool)
-    return InterestMemoryProvider(store), store
+def make_interest_tools(store: InterestStore) -> list:
+    @tool(approval_mode="never_require")
+    async def save_interest(
+        id: Annotated[str, Field(description="Short lowercase slug of the topic, e.g. 'apple'.")],
+        topic: Annotated[str, Field(description="The topic the user cares about.")],
+        note: Annotated[str, Field(description="A short detail about the interest.")] = "",
+    ) -> str:
+        """Save (or update) one of the user's interests in long-term memory."""
+        await store.save(id, topic, note)
+        return f"Saved interest '{id}'."
+
+    @tool(approval_mode="never_require")
+    async def delete_interest(
+        id: Annotated[str, Field(description="The id (slug) of the interest to forget.")],
+    ) -> str:
+        """Forget one of the user's interests."""
+        return f"Deleted '{id}'." if await store.delete(id) else f"No interest with id '{id}'."
+
+    return [save_interest, delete_interest]

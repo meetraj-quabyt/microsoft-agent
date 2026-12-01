@@ -1,17 +1,15 @@
-"""Builds the news agent."""
+"""Builds the Azure OpenAI client and the two agents used by the workflow."""
 import ssl
 
 import httpx
 from agent_framework import Agent
 from agent_framework.openai import OpenAIChatClient
 from openai import AsyncAzureOpenAI
-from psycopg_pool import AsyncConnectionPool
 
-from app.prompts.instructions import NEWS_AGENT_INSTRUCTIONS
 from app.config import settings
-from app.memory.conversations import PostgresHistoryProvider
-from app.memory.interests import create_interest_memory
+from app.prompts.instructions import NEWS_AGENT_INSTRUCTIONS, ROUTER_INSTRUCTIONS
 from app.tools.web_search import get_web_search_tool
+
 
 def _http_client() -> httpx.AsyncClient | None:
     """Optionally cap the TLS version (some networks drop TLS 1.3 handshakes)."""
@@ -22,23 +20,33 @@ def _http_client() -> httpx.AsyncClient | None:
     return None
 
 
-async def create_news_agent(pool: AsyncConnectionPool):
+def create_chat_client() -> OpenAIChatClient:
     azure_client = AsyncAzureOpenAI(
         api_key=settings.AZURE_OPENAI_API_KEY,
         azure_endpoint=settings.AZURE_OPENAI_ENDPOINT,
         api_version=settings.AZURE_OPENAI_API_VERSION,
         http_client=_http_client(),
     )
-    client = OpenAIChatClient(
-        model=settings.AZURE_OPENAI_DEPLOYMENT_NAME, async_client=azure_client
+    return OpenAIChatClient(model=settings.AZURE_OPENAI_DEPLOYMENT_NAME, async_client=azure_client)
+
+
+def create_router_agent(client: OpenAIChatClient) -> Agent:
+    """Small, tool-less agent that only classifies the next message."""
+    return Agent(
+        client,
+        instructions=ROUTER_INSTRUCTIONS,
+        name="Router",
+        default_options={"store": False},
     )
-    interest_memory, interests = create_interest_memory(pool)
-    agent = Agent(
+
+
+def create_news_agent(client: OpenAIChatClient, interest_tools: list) -> Agent:
+    """The agent that answers. It gets NO history or interests on its own; the workflow
+    passes in only the context the router asked for."""
+    return Agent(
         client,
         instructions=NEWS_AGENT_INSTRUCTIONS,
         name="TechNewsAgent",
-        tools=[get_web_search_tool()],
-        context_providers=[PostgresHistoryProvider(pool), interest_memory],
+        tools=[get_web_search_tool(), *interest_tools],
         default_options={"prompt_cache_key": "tech-news-agent", "store": False},
     )
-    return agent, interests
