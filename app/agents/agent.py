@@ -1,4 +1,4 @@
-"""Builds the Azure OpenAI client and the two agents used by the workflow."""
+"""Builds the Azure OpenAI client and the news agent. (Routing uses SubQ: see subq_router.py.)"""
 import ssl
 
 import httpx
@@ -7,7 +7,7 @@ from agent_framework.openai import OpenAIChatClient
 from openai import AsyncAzureOpenAI
 
 from app.config import settings
-from app.prompts.instructions import NEWS_AGENT_INSTRUCTIONS, ROUTER_INSTRUCTIONS
+from app.prompts.instructions import NEWS_AGENT_INSTRUCTIONS
 from app.tools.web_search import get_web_search_tool
 
 
@@ -28,16 +28,6 @@ def create_chat_client() -> OpenAIChatClient:
         http_client=_http_client(),
     )
     return OpenAIChatClient(model=settings.AZURE_OPENAI_DEPLOYMENT_NAME, async_client=azure_client)
-
-
-def create_router_agent(client: OpenAIChatClient) -> Agent:
-    """Small, tool-less agent that only classifies the next message."""
-    return Agent(
-        client,
-        instructions=ROUTER_INSTRUCTIONS,
-        name="Router",
-        default_options={"store": False},
-    )
 
 
 def create_news_agent(client: OpenAIChatClient, interest_tools: list) -> Agent:

@@ -3,27 +3,20 @@ from dataclasses import dataclass, field
 
 from agent_framework import Agent, Executor, Message, WorkflowBuilder, WorkflowContext, handler
 from psycopg_pool import AsyncConnectionPool
-from pydantic import BaseModel, Field
 from typing_extensions import Never
 
-from app.agents.agent import create_chat_client, create_news_agent, create_router_agent
+from app.agents.agent import create_chat_client, create_news_agent
+from app.agents.subq_router import RouteFlags, decide_route
 from app.memory.conversations import recent_messages, save_turn
 from app.memory.interests import InterestStore, format_interests, make_interest_tools
 
-HISTORY_LIMIT = 10 
+HISTORY_LIMIT = 10
 
 
 @dataclass
 class TurnInput:
     conversation_id: str
     text: str
-
-
-class RouteFlags(BaseModel):
-    """The router LLM's structured answer."""
-    needs_interests: bool = Field(description="Does the answer depend on the user's saved interests?")
-    needs_history: bool = Field(description="Does the message refer to the earlier conversation?")
-    reason: str = Field(description="Short reason for the decision.")
 
 
 @dataclass
@@ -51,30 +44,19 @@ class TurnSummary:
     output_tokens: int | None
 
 
-def _total_tokens(usage) -> int:
-    usage = usage or {}
-    return (usage.get("input_token_count") or 0) + (usage.get("output_token_count") or 0)
-
-
-
-
 class RouterExecutor(Executor):
-    """Asks a small LLM call whether this message needs the interests and/or the history."""
 
-    def __init__(self, router_agent: Agent):
+    def __init__(self):
         super().__init__(id="router")
-        self.router_agent = router_agent
 
     @handler
     async def route(self, turn: TurnInput, ctx: WorkflowContext[RouteDecision]) -> None:
-        response = await self.router_agent.run(turn.text, options={"response_format": RouteFlags})
         try:
-            flags = response.value
-        except Exception:
-            flags = None
-        if flags is None: 
-            flags = RouteFlags(needs_interests=True, needs_history=True, reason="router fallback")
-        await ctx.send_message(RouteDecision(turn, flags, _total_tokens(response.usage_details)))
+            flags, tokens = await decide_route(turn.text)
+        except Exception as exc: 
+            flags = RouteFlags(needs_interests=True, needs_history=True, reason=f"router fallback ({exc.__class__.__name__})")
+            tokens = 0
+        await ctx.send_message(RouteDecision(turn, flags, tokens))
 
 
 class ContextLoaderExecutor(Executor):
@@ -115,8 +97,6 @@ class NewsAgentExecutor(Executor):
                 reply += update.text
                 await ctx.yield_output(update.text)
         response = await stream.get_final_response()
-
-        # Save only the new turn (not the loaded context, which is already stored).
         await save_turn(self.pool, decision.turn.conversation_id, [user_message, *response.messages])
 
         usage = response.usage_details or {}
@@ -140,7 +120,7 @@ def build_news_workflow(pool: AsyncConnectionPool):
     client = create_chat_client()
     interests = InterestStore(pool)
 
-    router = RouterExecutor(create_router_agent(client))
+    router = RouterExecutor()
     context_loader = ContextLoaderExecutor(pool, interests)
     news_agent = NewsAgentExecutor(pool, create_news_agent(client, make_interest_tools(interests)))
 

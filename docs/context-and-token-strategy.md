@@ -9,14 +9,14 @@ Built with Agent Framework's `WorkflowBuilder` in `app/workflows/news_workflow.p
 
 ```
 TurnInput ─▶ [router] ─RouteDecision─▶ [context_loader] ─NewsRequest─▶ [news_agent] ─▶ output
-             small LLM call:           loads from Postgres ONLY       answers + web search,
+             SubQ decision model:      loads from Postgres ONLY       answers + web search,
              needs_interests?          what the router asked for      streams text, saves turn
              needs_history?
 ```
 
 | Executor | What it does |
 |---|---|
-| `RouterExecutor` | One small LLM call on **only the new message**, structured output `{needs_interests, needs_history, reason}`. If parsing fails, it falls back to sending both. |
+| `RouterExecutor` | One call to SubQ's decision model (`subq-snap-1.1`) on **only the new message**. It asks two yes/no questions and gets a probability for each; `needs_interests` is set at p ≥ 0.5, `needs_history` at p ≥ 0.4. If the call fails, it falls back to sending both. |
 | `ContextLoaderExecutor` | Loads the interests and/or the last 10 user/assistant messages (tool calls skipped) from Postgres. |
 | `NewsAgentExecutor` | Runs the news agent on *context + message*, streams the reply as `str` outputs, saves the turn, then emits a `TurnSummary` (route + tokens). |
 
@@ -33,11 +33,11 @@ The save/delete interest tools are always available, so new interests are always
 | "what do you know about me?" | yes | no |
 | "I'm also into robotics" / "I no longer care about cricket" | no | no |
 
-Tune the routing in `ROUTER_INSTRUCTIONS` (`app/prompts/instructions.py`).
+Tune the routing in `QUESTIONS` and the thresholds in `app/agents/subq_router.py`.
 The `[route: ...]` line printed after each reply shows what was decided.
 
 ## Cost
-- Router: ~400 tokens per turn (its instructions + your message).
+- Router: one SubQ call per turn (the two questions + your message, ~290 input tokens, no output tokens). No Azure OpenAI tokens.
 - Agent: only what's needed. A follow-up costs ~800 input tokens with the last few messages
   instead of the whole session; a standalone question carries no history at all.
 - Web search turns stay large (~5–7k), because the search results themselves are counted as input.

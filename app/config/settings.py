@@ -10,3 +10,6 @@ AZURE_OPENAI_DEPLOYMENT_NAME = os.getenv("AZURE_OPENAI_DEPLOYMENT_NAME", "gpt-4.
 AZURE_OPENAI_API_VERSION = os.getenv("AZURE_OPENAI_API_VERSION", "2025-03-01-preview")
 AZURE_OPENAI_TLS_MAX_VERSION = os.getenv("AZURE_OPENAI_TLS_MAX_VERSION", "")
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://agent:agent@localhost:5434/news_agent")
+SUBQ_API_KEY = os.getenv("SUBQ_API_KEY", "")
+SUBQ_URL = os.getenv("SUBQ_URL", "https://api.subq.ai/v1/systemone")
+SUBQ_MODEL = os.getenv("SUBQ_MODEL", "subq-snap-1.1")
