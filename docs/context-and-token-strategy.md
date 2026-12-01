@@ -42,6 +42,15 @@ The `[route: ...]` line printed after each reply shows what was decided.
   instead of the whole session; a standalone question carries no history at all.
 - Web search turns stay large (~5–7k), because the search results themselves are counted as input.
 
+## Human-in-the-loop: approving memory changes
+`save_interest` and `delete_interest` use `approval_mode="always_require"`. When the agent calls one:
+1. `NewsAgentExecutor` sees a `function_approval_request` in the agent's response and calls
+   `ctx.request_info(ApprovalRequest(...), bool)` for each one. The workflow pauses.
+2. `main.py` gets a `request_info` event, asks `[approval] Save interest 'Apple'? (y/n)`, and resumes with
+   `workflow.run(responses={request_id: True/False}, stream=True)`.
+3. `NewsAgentExecutor.on_approval` (`@response_handler`) turns each answer into a
+   `function_approval_response` and resumes the agent on the same `AgentSession`. Only approved calls run.
+
 ## Possible next steps
 - **Compaction** (`SlidingWindowStrategy`, `ToolResultCompactionStrategy`, ...) is not needed yet,
   since history is capped at 10 text messages. Revisit it if follow-ups need longer context.

@@ -1,6 +1,7 @@
 """Long-term memory of the user's interests, stored in Postgres (table: user_interests).
 
-The interest *tools* (save / delete) are always available to the news agent.
+The interest *tools* (save / delete) are always available to the news agent, but each call
+needs a human's approval first (human-in-the-loop, see app/workflows/news_workflow.py).
 The *list* of saved interests is only sent to the LLM when the workflow's router
 decides the message needs it (see app/workflows/news_workflow.py).
 """
@@ -55,7 +56,7 @@ def format_interests(interests: list[UserInterest]) -> str:
 
 
 def make_interest_tools(store: InterestStore) -> list:
-    @tool(approval_mode="never_require")
+    @tool(approval_mode="always_require")
     async def save_interest(
         id: Annotated[str, Field(description="Short lowercase slug of the topic, e.g. 'apple'.")],
         topic: Annotated[str, Field(description="The topic the user cares about.")],
@@ -65,7 +66,7 @@ def make_interest_tools(store: InterestStore) -> list:
         await store.save(id, topic, note)
         return f"Saved interest '{id}'."
 
-    @tool(approval_mode="never_require")
+    @tool(approval_mode="always_require")
     async def delete_interest(
         id: Annotated[str, Field(description="The id (slug) of the interest to forget.")],
     ) -> str:

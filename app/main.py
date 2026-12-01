@@ -7,7 +7,7 @@ from agent_framework.observability import configure_otel_providers
 
 from app.db import create_pool
 from app.memory.conversations import latest_conversation_id, list_conversations
-from app.workflows.news_workflow import TurnInput, TurnSummary, build_news_workflow
+from app.workflows.news_workflow import ApprovalRequest, TurnInput, TurnSummary, build_news_workflow
 
 
 async def main():
@@ -58,20 +58,40 @@ async def chat(pool):
             continue
 
         print("Agent: ", end="", flush=True)
-        async for event in workflow.run(TurnInput(conversation_id, user_input), stream=True):
-            if event.type != "output":
-                continue
-            if isinstance(event.data, str):
-                print(event.data, end="", flush=True)
-            elif isinstance(event.data, TurnSummary):
-                s = event.data
-                print(
-                    f"\n[route: interests={'yes' if s.needs_interests else 'no'} "
-                    f"history={'yes' if s.needs_history else 'no'} ({s.history_messages} msgs) "
-                    f"- {s.reason}]"
-                    f"\n[tokens router={s.router_tokens} | agent in={s.input_tokens} "
-                    f"cached={s.cached_tokens} out={s.output_tokens}]\n"
-                )
+        stream = workflow.run(TurnInput(conversation_id, user_input), stream=True)
+        while True:
+            requests = await print_events(stream)
+            if not requests:
+                break
+
+            responses = {}
+            for request_id, request in requests:
+                answer = await asyncio.to_thread(input, f"\n  [approval] {request.describe()}? (y/n): ")
+                responses[request_id] = answer.strip().lower() in ("y", "yes")
+            print("Agent: ", end="", flush=True)
+            stream = workflow.run(stream=True, responses=responses)
+
+
+async def print_events(stream) -> list[tuple[str, ApprovalRequest]]:
+    """Print the reply as it streams; return any approval requests the workflow is waiting on."""
+    requests = []
+    async for event in stream:
+        if event.type == "request_info" and isinstance(event.data, ApprovalRequest):
+            requests.append((event.request_id, event.data))
+        elif event.type != "output":
+            continue
+        elif isinstance(event.data, str):
+            print(event.data, end="", flush=True)
+        elif isinstance(event.data, TurnSummary):
+            s = event.data
+            print(
+                f"\n[route: interests={'yes' if s.needs_interests else 'no'} "
+                f"history={'yes' if s.needs_history else 'no'} ({s.history_messages} msgs) "
+                f"- {s.reason}]"
+                f"\n[tokens router={s.router_tokens} | agent in={s.input_tokens} "
+                f"cached={s.cached_tokens} out={s.output_tokens}]\n"
+            )
+    return requests
 
 
 def run():

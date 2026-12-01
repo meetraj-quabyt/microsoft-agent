@@ -1,7 +1,18 @@
 
+import json
 from dataclasses import dataclass, field
 
-from agent_framework import Agent, Executor, Message, WorkflowBuilder, WorkflowContext, handler
+from agent_framework import (
+    Agent,
+    AgentSession,
+    Content,
+    Executor,
+    Message,
+    WorkflowBuilder,
+    WorkflowContext,
+    handler,
+    response_handler,
+)
 from psycopg_pool import AsyncConnectionPool
 from typing_extensions import Never
 
@@ -44,6 +55,33 @@ class TurnSummary:
     output_tokens: int | None
 
 
+@dataclass
+class ApprovalRequest:
+    """Sent out of the workflow when the agent wants to change long-term memory."""
+    tool: str             
+    arguments: dict
+    request: Content      
+
+    def describe(self) -> str:
+        if self.tool == "save_interest":
+            note = f" ({self.arguments['note']})" if self.arguments.get("note") else ""
+            return f"Save interest '{self.arguments.get('topic', self.arguments.get('id'))}'{note}"
+        if self.tool == "delete_interest":
+            return f"Forget interest '{self.arguments.get('id')}'"
+        return f"Run {self.tool}({self.arguments})"
+
+
+@dataclass
+class _Turn:
+    """One user turn in progress. Kept on the executor while it waits for approvals."""
+    request: NewsRequest
+    session: AgentSession
+    messages: list[Message]                
+    usage: dict = field(default_factory=dict)
+    waiting_for: int = 0
+    answers: list[Content] = field(default_factory=list)
+
+
 class RouterExecutor(Executor):
 
     def __init__(self):
@@ -78,29 +116,71 @@ class ContextLoaderExecutor(Executor):
 
 
 class NewsAgentExecutor(Executor):
-    """Runs the news agent on (context + new message), streams the reply, saves the turn."""
+    """Runs the news agent on (context + new message), streams the reply, saves the turn.
+
+    If the agent wants to save or delete an interest, it pauses: one ApprovalRequest per tool
+    call goes out via ctx.request_info(), and the agent resumes once every one is answered.
+    """
 
     def __init__(self, pool: AsyncConnectionPool, news_agent: Agent):
         super().__init__(id="news_agent")
         self.pool = pool
         self.news_agent = news_agent
+        self._pending: _Turn | None = None
 
     @handler
     async def answer(self, request: NewsRequest, ctx: WorkflowContext[Never, str | TurnSummary]) -> None:
-        decision = request.decision
-        user_message = Message("user", [decision.turn.text])
+        user_message = Message("user", [request.decision.turn.text])
+        turn = _Turn(request, self.news_agent.create_session(), [user_message])
+        await self._run_agent(turn, [*request.context, user_message], ctx)
 
-        stream = self.news_agent.run([*request.context, user_message], stream=True)
+    @response_handler
+    async def on_approval(
+        self,
+        original_request: ApprovalRequest,
+        approved: bool,
+        ctx: WorkflowContext[Never, str | TurnSummary],
+    ) -> None:
+        turn = self._pending
+        if turn is None:
+            return
+        turn.answers.append(original_request.request.to_function_approval_response(approved=approved))
+        if len(turn.answers) < turn.waiting_for:
+            return  
+        answers = Message("user", turn.answers)
+        turn.messages.append(answers)
+        await self._run_agent(turn, [answers], ctx)
+
+    async def _run_agent(self, turn: _Turn, messages: list[Message], ctx: WorkflowContext[Never, str | TurnSummary]) -> None:
+        stream = self.news_agent.run(messages, session=turn.session, stream=True)
         reply = ""
         async for update in stream:
             if update.text and update.text != reply:
                 reply += update.text
                 await ctx.yield_output(update.text)
         response = await stream.get_final_response()
-        await save_turn(self.pool, decision.turn.conversation_id, [user_message, *response.messages])
+        turn.messages.extend(response.messages)
+        for key, value in (response.usage_details or {}).items():
+            if isinstance(value, int):
+                turn.usage[key] = turn.usage.get(key, 0) + value
 
-        usage = response.usage_details or {}
-        history_count = sum(1 for m in request.context if m.role != "system")
+        approvals = [c for c in response.user_input_requests if c.type == "function_approval_request"]
+        if approvals:
+            turn.waiting_for, turn.answers = len(approvals), []
+            self._pending = turn
+            for content in approvals:
+                call = content.function_call
+                args = call.arguments if isinstance(call.arguments, dict) else json.loads(call.arguments or "{}")
+                await ctx.request_info(request_data=ApprovalRequest(call.name, args, content), response_type=bool)
+            return
+
+        self._pending = None
+        await self._finish(turn, ctx)
+
+    async def _finish(self, turn: _Turn, ctx: WorkflowContext[Never, str | TurnSummary]) -> None:
+        decision = turn.request.decision
+        await save_turn(self.pool, decision.turn.conversation_id, turn.messages)
+        history_count = sum(1 for m in turn.request.context if m.role != "system")
         await ctx.yield_output(
             TurnSummary(
                 needs_interests=decision.flags.needs_interests,
@@ -108,9 +188,9 @@ class NewsAgentExecutor(Executor):
                 reason=decision.flags.reason,
                 history_messages=history_count,
                 router_tokens=decision.router_tokens,
-                input_tokens=usage.get("input_token_count"),
-                cached_tokens=usage.get("openai.cached_input_tokens"),
-                output_tokens=usage.get("output_token_count"),
+                input_tokens=turn.usage.get("input_token_count"),
+                cached_tokens=turn.usage.get("openai.cached_input_tokens"),
+                output_tokens=turn.usage.get("output_token_count"),
             )
         )
 
