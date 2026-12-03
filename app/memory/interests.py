@@ -8,7 +8,7 @@ decides the message needs it (see app/workflows/news_workflow.py).
 from dataclasses import dataclass
 from typing import Annotated
 
-from agent_framework import tool
+from agent_framework import Content, tool
 from psycopg_pool import AsyncConnectionPool
 from pydantic import Field
 
@@ -39,6 +39,13 @@ class InterestStore:
         async with self.pool.connection() as conn:
             cur = await conn.execute("DELETE FROM user_interests WHERE id = %s", (id,))
             return cur.rowcount > 0
+
+    async def get(self, id: str) -> UserInterest | None:
+        async with self.pool.connection() as conn:
+            row = await (
+                await conn.execute("SELECT id, topic, note FROM user_interests WHERE id = %s", (id,))
+            ).fetchone()
+        return UserInterest(*row) if row else None
 
     async def list(self) -> list[UserInterest]:
         async with self.pool.connection() as conn:
@@ -74,3 +81,20 @@ def make_interest_tools(store: InterestStore) -> list:
         return f"Deleted '{id}'." if await store.delete(id) else f"No interest with id '{id}'."
 
     return [save_interest, delete_interest]
+
+
+def make_auto_approval_rules(store: InterestStore) -> list:
+    """Harness auto-approval rules: tool calls these approve skip the human prompt.
+
+    Re-saving an interest that is already stored (same id and topic) changes nothing, so it
+    is approved without asking. Everything else (new interests, deletes) still asks.
+    """
+
+    async def resave_existing_interest(function_call: Content) -> bool:
+        if function_call.name != "save_interest":
+            return False
+        args = function_call.parse_arguments() or {}
+        existing = await store.get(str(args.get("id", "")))
+        return existing is not None and existing.topic.strip().lower() == str(args.get("topic", "")).strip().lower()
+
+    return [resave_existing_interest]

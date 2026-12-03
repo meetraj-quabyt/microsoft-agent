@@ -51,6 +51,23 @@ The `[route: ...]` line printed after each reply shows what was decided.
 3. `NewsAgentExecutor.on_approval` (`@response_handler`) turns each answer into a
    `function_approval_response` and resumes the agent on the same `AgentSession`. Only approved calls run.
 
+## The news agent is a harness agent
+`create_news_agent()` (`app/agents/agent.py`) uses `create_harness_agent(...)` instead of `Agent(...)`.
+It is still a normal `Agent`, so the workflow code is unchanged.
+
+| Harness feature | Setting | Why |
+|---|---|---|
+| Tool-calling loop, per-call history in the session | on (always) | same behaviour as before |
+| Tool-approval middleware | on, with `make_auto_approval_rules()` | re-saving an interest that is already stored is approved without asking |
+| Compaction | on: `NEWS_AGENT_CONTEXT_TOKENS` (128k) | trims the context if a turn ever gets too long |
+| Max output | `NEWS_AGENT_MAX_OUTPUT_TOKENS` (4096) | caps each reply |
+| OpenTelemetry | on | traces go to the same OTEL endpoint |
+| Harness instructions | replaced by `NEWS_HARNESS_INSTRUCTIONS` | the default asks the agent to narrate every tool call |
+| Web search | harness one off, ours kept | keeps `search_context_size="medium"` |
+| Todos, plan/execute modes, file memory | off | for long multi-step tasks; interests already live in Postgres |
+
+With the approval middleware, approval requests come **one at a time**: approve one, then the next appears.
+
 ## Possible next steps
 - **Compaction** (`SlidingWindowStrategy`, `ToolResultCompactionStrategy`, ...) is not needed yet,
   since history is capped at 10 text messages. Revisit it if follow-ups need longer context.

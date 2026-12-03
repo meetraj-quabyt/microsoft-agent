@@ -13,3 +13,5 @@ DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://agent:agent@localhost:543
 SUBQ_API_KEY = os.getenv("SUBQ_API_KEY", "")
 SUBQ_URL = os.getenv("SUBQ_URL", "https://api.subq.ai/v1/systemone")
 SUBQ_MODEL = os.getenv("SUBQ_MODEL", "subq-snap-1.1")
+NEWS_AGENT_CONTEXT_TOKENS = int(os.getenv("NEWS_AGENT_CONTEXT_TOKENS", "128000"))
+NEWS_AGENT_MAX_OUTPUT_TOKENS = int(os.getenv("NEWS_AGENT_MAX_OUTPUT_TOKENS", "4096"))

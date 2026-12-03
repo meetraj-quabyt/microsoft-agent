@@ -19,7 +19,7 @@ from typing_extensions import Never
 from app.agents.agent import create_chat_client, create_news_agent
 from app.agents.subq_router import RouteFlags, decide_route
 from app.memory.conversations import recent_messages, save_turn
-from app.memory.interests import InterestStore, format_interests, make_interest_tools
+from app.memory.interests import InterestStore, format_interests, make_auto_approval_rules, make_interest_tools
 
 HISTORY_LIMIT = 10
 
@@ -80,6 +80,7 @@ class _Turn:
     usage: dict = field(default_factory=dict)
     waiting_for: int = 0
     answers: list[Content] = field(default_factory=list)
+    rejected: list[str] = field(default_factory=list)  # what the user said no to this turn
 
 
 class RouterExecutor(Executor):
@@ -116,11 +117,6 @@ class ContextLoaderExecutor(Executor):
 
 
 class NewsAgentExecutor(Executor):
-    """Runs the news agent on (context + new message), streams the reply, saves the turn.
-
-    If the agent wants to save or delete an interest, it pauses: one ApprovalRequest per tool
-    call goes out via ctx.request_info(), and the agent resumes once every one is answered.
-    """
 
     def __init__(self, pool: AsyncConnectionPool, news_agent: Agent):
         super().__init__(id="news_agent")
@@ -145,9 +141,18 @@ class NewsAgentExecutor(Executor):
         if turn is None:
             return
         turn.answers.append(original_request.request.to_function_approval_response(approved=approved))
+        if not approved:
+            turn.rejected.append(original_request.describe())
         if len(turn.answers) < turn.waiting_for:
-            return  
-        answers = Message("user", turn.answers)
+            return
+        contents = list(turn.answers)
+        if turn.rejected:
+            contents.append(Content.from_text(
+                "[app note] The user declined: " + "; ".join(turn.rejected) + ". "
+                "That was their choice, not an error. It is NOT saved and NOT noted: don't say you noted, "
+                "remembered or will track it, and don't offer to save it again."
+            ))
+        answers = Message("user", contents)
         turn.messages.append(answers)
         await self._run_agent(turn, [answers], ctx)
 
@@ -202,7 +207,10 @@ def build_news_workflow(pool: AsyncConnectionPool):
 
     router = RouterExecutor()
     context_loader = ContextLoaderExecutor(pool, interests)
-    news_agent = NewsAgentExecutor(pool, create_news_agent(client, make_interest_tools(interests)))
+    news_agent = NewsAgentExecutor(
+        pool,
+        create_news_agent(client, make_interest_tools(interests), make_auto_approval_rules(interests)),
+    )
 
     workflow = (
         WorkflowBuilder(start_executor=router)
