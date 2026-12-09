@@ -21,12 +21,16 @@ QUESTIONS = {
         "criteria": {
             "true": (
                 "News requests without a specific topic ('what's new?', 'any news for me?', "
-                "'today's headlines'), or questions about the user ('what do you know about me?', "
-                "'what are my interests?')."
+                "'today's headlines'), or ANY question about the user's own likes, preferences or "
+                "choices, even when topics are named ('what do you know about me?', 'what are my "
+                "interests?', 'what do I prefer, k8s or ECS?', 'which one do I like?', 'do I like "
+                "Apple?', 'which should I pick based on what I like?')."
             ),
             "false": (
-                "The topic is already named ('latest Nvidia news'), or the user is only stating "
-                "or removing an interest ('I like F1', 'I don't care about crypto anymore')."
+                "A general question or news request about a named topic that does not ask about the "
+                "user ('latest Nvidia news', 'Kubernetes vs ECS differences'), or the user is only "
+                "stating or removing an interest ('I like F1', 'I prefer X over Y', "
+                "'I don't care about crypto anymore')."
             ),
         },
     },

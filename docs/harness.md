@@ -67,7 +67,7 @@ replies "I won't save F1" instead of "I noted that…" or "want me to try again?
 
 ```mermaid
 flowchart TD
-    start(["python -m app.main"]) --> boot["Startup<br/>create_pool + tables<br/>build_news_workflow<br/>resume last conversation"]
+    start(["uv run app.cli"]) --> boot["Startup<br/>create_pool + tables<br/>build_news_workflow<br/>resume last conversation"]
     boot --> chat["main.py chat loop<br/>You: prompt"]
     user(["You type a message"]) --> chat
     chat --> cmd{"command?"}

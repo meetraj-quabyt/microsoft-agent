@@ -158,11 +158,21 @@ class NewsAgentExecutor(Executor):
 
     async def _run_agent(self, turn: _Turn, messages: list[Message], ctx: WorkflowContext[Never, str | TurnSummary]) -> None:
         stream = self.news_agent.run(messages, session=turn.session, stream=True)
-        reply = ""
+        # The stream sends each message's text as chunks, then repeats the whole text once more
+        # when that message is done. Track text per message so the repeat is skipped, even when
+        # the reply has several messages (text, tool call, more text).
+        streamed: dict[str | None, str] = {}
         async for update in stream:
-            if update.text and update.text != reply:
-                reply += update.text
-                await ctx.yield_output(update.text)
+            if not update.text:
+                continue
+            so_far = streamed.get(update.message_id, "")
+            if so_far and update.text == so_far:
+                continue
+            text = update.text
+            if not so_far and any(streamed.values()):
+                text = "\n\n" + text  # a new message after earlier text: keep them apart
+            streamed[update.message_id] = so_far + update.text
+            await ctx.yield_output(text)
         response = await stream.get_final_response()
         turn.messages.extend(response.messages)
         for key, value in (response.usage_details or {}).items():
@@ -200,22 +210,31 @@ class NewsAgentExecutor(Executor):
         )
 
 
-def build_news_workflow(pool: AsyncConnectionPool):
-    """Return (workflow, interest_store)."""
-    client = create_chat_client()
+def build_news_agent(pool: AsyncConnectionPool) -> Agent:
+    """The harness news agent and its Azure OpenAI client. Safe to share across workflows:
+    all per-turn state lives in the AgentSession each turn creates."""
+    interests = InterestStore(pool)
+    return create_news_agent(
+        create_chat_client(), make_interest_tools(interests), make_auto_approval_rules(interests)
+    )
+
+
+def build_news_workflow(pool: AsyncConnectionPool, news_agent: Agent | None = None):
+    """Return (workflow, interest_store).
+
+    A workflow holds one turn's state while it waits for approvals, so the API builds one per
+    turn and passes the shared `news_agent` in. The CLI builds one and reuses it.
+    """
     interests = InterestStore(pool)
 
     router = RouterExecutor()
     context_loader = ContextLoaderExecutor(pool, interests)
-    news_agent = NewsAgentExecutor(
-        pool,
-        create_news_agent(client, make_interest_tools(interests), make_auto_approval_rules(interests)),
-    )
+    news_agent_executor = NewsAgentExecutor(pool, news_agent or build_news_agent(pool))
 
     workflow = (
         WorkflowBuilder(start_executor=router)
         .add_edge(router, context_loader)
-        .add_edge(context_loader, news_agent)
+        .add_edge(context_loader, news_agent_executor)
         .build()
     )
     return workflow, interests

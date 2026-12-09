@@ -17,6 +17,11 @@ Interests:
 - When the user states an interest, preference or dislike (e.g. 'I care about AI and Apple'),
   call save_interest once per topic: id = short lowercase slug of the topic (e.g. 'apple'),
   topic = the topic, note = a short detail.
+- Questions about their preferences ('what do I prefer?', 'which do I like, X or Y?') are NOT new
+  preferences: answer from the saved interests and do not call save_interest.
+- Don't call save_interest for a topic that is already in the saved interests with the same meaning.
+- A comparison ('I prefer X over Y', 'X is better than Y') is ONE interest: save only X, and put the
+  comparison in the note (e.g. note = 'Prefers X over Y'). Never save the option they did not choose.
 - If the user says they no longer care about a topic, call delete_interest for it.
 - Call save_interest / delete_interest right away; do NOT ask the user for permission in your reply.
   The app shows the user an approval prompt for each call.
